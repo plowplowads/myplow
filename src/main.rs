@@ -52,6 +52,7 @@ struct App {
     interval: u32,
     mem_log: bool,
     last_mem: Instant,
+    logged_err: bool,
 }
 
 thread_local! {
@@ -60,6 +61,17 @@ thread_local! {
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+/// Appends a line to hitodama-log.txt next to the exe (diagnostics only).
+fn log(msg: &str) {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("hitodama-log.txt")))
+        .unwrap_or_else(|| std::path::PathBuf::from("hitodama-log.txt"));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{msg}");
+    }
 }
 
 // ---------------------------------------------------------------- math ----
@@ -234,7 +246,7 @@ impl App {
         }
     }
 
-    unsafe fn present(&self) {
+    unsafe fn present(&mut self) {
         let pos = POINT { x: self.screen_x, y: 0 };
         let size = SIZE { cx: W, cy: H };
         let src = POINT { x: 0, y: 0 };
@@ -244,7 +256,7 @@ impl App {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        let _ = UpdateLayeredWindow(
+        if let Err(e) = UpdateLayeredWindow(
             self.hwnd,
             HDC::default(),
             Some(&pos as *const POINT),
@@ -254,7 +266,12 @@ impl App {
             COLORREF(0),
             Some(&blend as *const BLENDFUNCTION),
             ULW_ALPHA,
-        );
+        ) {
+            if !self.logged_err {
+                self.logged_err = true;
+                log(&format!("UpdateLayeredWindow failed: {e}"));
+            }
+        }
     }
 
     unsafe fn render(&mut self) {
@@ -489,6 +506,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 unsafe fn run() -> Result<()> {
+    log("run: start");
     let hmod = GetModuleHandleW(None)?;
     let hinst = HINSTANCE(hmod.0);
     let class = w!("HitodamaRs");
@@ -522,6 +540,7 @@ unsafe fn run() -> Result<()> {
         None,
     )?;
 
+    log("window created");
     // 32-bit top-down DIB we draw into and hand to UpdateLayeredWindow.
     let screen_dc = GetDC(HWND::default());
     let mem_dc = CreateCompatibleDC(screen_dc);
@@ -566,6 +585,7 @@ unsafe fn run() -> Result<()> {
             interval: 50,
             mem_log,
             last_mem: now,
+            logged_err: false,
         });
     });
 
@@ -576,6 +596,7 @@ unsafe fn run() -> Result<()> {
     with_app(|a| a.tick());
     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
+    log("entering message loop");
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
         let _ = TranslateMessage(&msg);
@@ -588,7 +609,9 @@ unsafe fn run() -> Result<()> {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| log(&format!("PANIC: {info}"))));
     if let Err(e) = unsafe { run() } {
-        eprintln!("hitodama-rs failed: {e}");
+        log(&format!("run failed: {e}"));
     }
+    log("exited");
 }
