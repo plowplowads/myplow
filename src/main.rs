@@ -207,15 +207,16 @@ impl App {
         // 60 fps while animating, 20 fps otherwise.
         let want = if animating { 16 } else { 50 };
         if want != self.interval {
-            SetTimer(Some(self.hwnd), 1, want, None);
+            SetTimer(self.hwnd, 1, want, None);
             self.interval = want;
         }
 
         if self.mem_log && self.last_mem.elapsed().as_secs() >= 5 {
             self.last_mem = Instant::now();
             let mut c = PROCESS_MEMORY_COUNTERS::default();
-            c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-            if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb).is_ok() {
+            let cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            c.cb = cb;
+            if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, cb).is_ok() {
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -245,13 +246,13 @@ impl App {
         };
         let _ = UpdateLayeredWindow(
             self.hwnd,
-            None::<HDC>,
-            Some(&pos),
-            Some(&size),
-            Some(self.mem_dc),
-            Some(&src),
+            HDC::default(),
+            Some(&pos as *const POINT),
+            Some(&size as *const SIZE),
+            self.mem_dc,
+            Some(&src as *const POINT),
             COLORREF(0),
-            Some(&blend),
+            Some(&blend as *const BLENDFUNCTION),
             ULW_ALPHA,
         );
     }
@@ -358,7 +359,7 @@ impl App {
                             continue;
                         }
                         let (dx, dy) = (x as f32 + 0.5 - bx, y as f32 + 0.5 - by);
-                        let ring = ((dx * dx + dy * dy).sqrt() - 14.0, 0.0).0;
+                        let ring = (dx * dx + dy * dy).sqrt() - 14.0;
                         let bg = (0.5 - ring).clamp(0.0, 1.0);
                         let bga = if hovered { 0.28 } else { 0.10 };
                         let p = &mut buf[(y * W + x) as usize];
@@ -406,12 +407,12 @@ unsafe fn toggle_dark_mode() {
         None,
         None,
         Some(&mut val as *mut u32 as *mut u8),
-        Some(&mut size),
+        Some(&mut size as *mut u32),
     );
     let new: u32 = if val == 0 { 1 } else { 0 };
     let bytes = new.to_le_bytes();
-    let _ = RegSetValueExW(key, w!("AppsUseLightTheme"), 0, REG_DWORD, Some(&bytes));
-    let _ = RegSetValueExW(key, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes));
+    let _ = RegSetValueExW(key, w!("AppsUseLightTheme"), 0, REG_DWORD, Some(&bytes[..]));
+    let _ = RegSetValueExW(key, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes[..]));
     let _ = RegCloseKey(key);
 
     let _ = SendMessageTimeoutW(
@@ -465,7 +466,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DESTROY => {
-            let _ = UnregisterHotKey(Some(hwnd), 1);
+            let _ = UnregisterHotKey(hwnd, 1);
             PostQuitMessage(0);
             return LRESULT(0);
         }
@@ -495,7 +496,7 @@ unsafe fn run() -> Result<()> {
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wndproc),
         hInstance: hinst,
-        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW)?,
         lpszClassName: class,
         ..Default::default()
     };
@@ -515,15 +516,15 @@ unsafe fn run() -> Result<()> {
         0,
         W,
         H,
-        None::<HWND>,
-        None::<HMENU>,
-        Some(hinst),
+        HWND::default(),
+        HMENU::default(),
+        hinst,
         None,
     )?;
 
     // 32-bit top-down DIB we draw into and hand to UpdateLayeredWindow.
-    let screen_dc = GetDC(None);
-    let mem_dc = CreateCompatibleDC(Some(screen_dc));
+    let screen_dc = GetDC(HWND::default());
+    let mem_dc = CreateCompatibleDC(screen_dc);
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -538,15 +539,15 @@ unsafe fn run() -> Result<()> {
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
     let bmp = CreateDIBSection(
-        Some(mem_dc),
+        mem_dc,
         &bmi,
         DIB_RGB_COLORS,
         &mut bits,
-        None::<HANDLE>,
+        HANDLE::default(),
         0,
     )?;
     SelectObject(mem_dc, HGDIOBJ(bmp.0));
-    ReleaseDC(None, screen_dc);
+    ReleaseDC(HWND::default(), screen_dc);
 
     let mem_log = std::env::args().any(|a| a == "--mem");
     let now = Instant::now();
@@ -569,14 +570,14 @@ unsafe fn run() -> Result<()> {
     });
 
     // Ctrl+Alt+H toggles the control centre. Failure (key already taken) is non-fatal.
-    let _ = RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x48);
+    let _ = RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x48);
 
-    SetTimer(Some(hwnd), 1, 50, None);
+    SetTimer(hwnd, 1, 50, None);
     with_app(|a| a.tick());
     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
     let mut msg = MSG::default();
-    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+    while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
